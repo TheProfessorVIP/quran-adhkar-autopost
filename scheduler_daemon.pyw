@@ -1,10 +1,11 @@
 """المؤقّت الخلفي الدائم (Background Scheduler Daemon):
-يعمل بصمت تام بالخلفية بدون أي نافذة سوداء، يفحص الساعة كل ١٥ ثانية،
-ويشغّل النشرات في مواعيدها بدقة ١٠٠٪ على جميع نسخ ويندوز ١٠/١١ بدون مشاكل صلاحيات مجدول المهام!
+يعمل بصمت بالخلفية، يفحص الساعة كل ١٠ ثوانٍ، وعند حلول الموعد يفتح نافذة تقدم واضحة
+تعرض مراحل تجهيز الفيديو والنشر لحظة بلحظة ثم تُغلق تلقائياً بعد انتهاء النشر!
 """
 import datetime as dt
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -20,7 +21,19 @@ if sys.stderr is None:
 from settings import LOGS_DIR, load_config
 
 PID_FILE = LOGS_DIR / "daemon.pid"
+DAEMON_LOG = LOGS_DIR / "daemon.log"
+HEARTBEAT_FILE = LOGS_DIR / "heartbeat.json"
 DAILY_STATE_FILE = ROOT / "data" / "daily_runs.json"
+
+
+def _dlog(msg: str):
+    try:
+        LOGS_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with DAEMON_LOG.open("a", encoding="utf-8") as f:
+            f.write(f"[{stamp}] {msg}\n")
+    except Exception:
+        pass
 
 
 def load_daily_state() -> dict:
@@ -37,8 +50,20 @@ def save_daily_state(state: dict) -> None:
     DAILY_STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _parse_hhmm(t_str: str) -> int | None:
+    # تحويل أي أرقام عربية مشرقية (٠١٢٣٤٥٦٧٨٩) إلى إنجليزية تلقائياً احتياطاً للابتوبات العربية!
+    clean = str(t_str).strip().translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
+    try:
+        hh, mm = [int(x) for x in clean.split(":")[:2]]
+        if 0 <= hh <= 23 and 0 <= mm <= 59:
+            return hh * 60 + mm
+    except Exception:
+        pass
+    return None
+
+
 def mark_past_slots_on_save(cfg: dict) -> None:
-    """عند حفظ الإعدادات: المواعيد التي مضى وقتها اليوم تُعتبر متخطاة لليوم فقط، بينما أي موعد قادم اليوم يعمل بوقته تماماً."""
+    """عند حفظ الإعدادات: أي موعد يساوي الدقيقة الحالية أو بعدها يُفعّل فوراً لليوم، والماضي فقط يُؤجل للغد."""
     now = dt.datetime.now()
     today = now.strftime("%Y-%m-%d")
     now_mins = now.hour * 60 + now.minute
@@ -48,23 +73,19 @@ def mark_past_slots_on_save(cfg: dict) -> None:
 
     for s in cfg.get("slots", []):
         sid = s["id"]
-        t_str = s.get("time", "08:00")
-        try:
-            hh, mm = [int(x) for x in t_str.split(":")[:2]]
-            slot_mins = hh * 60 + mm
-        except Exception:
+        slot_mins = _parse_hhmm(s.get("time", "08:00"))
+        if slot_mins is None:
             continue
 
-        if slot_mins > now_mins:
-            # الموعد في المستقبل اليوم → نمسح أي علامة سابقة حتى يعمل في موعده الجديد اليوم بالتأكيد!
+        if slot_mins >= now_mins:
+            # الموعد في الدقيقة الحالية أو المستقبل اليوم → نمسح أي علامة سابقة ليعمل في موعده فوراً!
             day_map.pop(sid, None)
         elif slot_mins < now_mins and sid not in day_map:
-            # الموعد فات اليوم قبل ضغط حفظ → لا نشغّله فجأة الآن، يبدأ من الغد
             day_map[sid] = "skipped_before_save"
 
-    # الاحتفاظ بآخر 7 أيام فقط
     keep_keys = sorted(state.keys())[-7:]
     save_daily_state({k: state[k] for k in keep_keys})
+    _dlog(f"Updated schedule state on save (now={now.strftime('%H:%M')}): {day_map}")
 
 
 def is_pid_running(pid: int) -> bool:
@@ -97,14 +118,24 @@ def daemon_status() -> tuple[bool, int]:
     return False, 0
 
 
+def _find_console_python() -> str:
+    """يرجّع python.exe العادي (وليس pythonw) لفتح نافذة تقدم واضحة لحظة بدء النشر التلقائي."""
+    py_exe = Path(sys.executable)
+    if py_exe.name.lower() == "pythonw.exe":
+        cand = py_exe.with_name("python.exe")
+        if cand.exists():
+            return str(cand)
+    return str(py_exe)
+
+
 def run_daemon_loop():
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     running, old_pid = daemon_status()
     if running and old_pid != os.getpid():
-        # يوجد مؤقّت شغّال مسبقاً، نخرج بهدوء لعدم التكرار
         return
 
     PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
+    _dlog(f"Daemon started (PID={os.getpid()})")
     try:
         while True:
             try:
@@ -116,6 +147,33 @@ def run_daemon_loop():
                 state = load_daily_state()
                 day_map = state.setdefault(today, {})
 
+                # حساب أقرب موعد قادم وكتابة نبضة حيّة (Heartbeat) كل ١٠ ثوانٍ للوحة التحكم
+                upcoming = []
+                for s in cfg.get("slots", []):
+                    if not s.get("enabled", True):
+                        continue
+                    sm = _parse_hhmm(s.get("time", "08:00"))
+                    if sm is None:
+                        continue
+                    if s["id"] not in day_map and sm >= now_mins:
+                        diff = sm - now_mins
+                    else:
+                        diff = (24 * 60 - now_mins) + sm
+                    upcoming.append((diff, s.get("label", s["id"]), s.get("time", "08:00")))
+                upcoming.sort(key=lambda x: x[0])
+                if upcoming:
+                    d_min, n_lbl, n_time = upcoming[0]
+                    next_summary = f"{n_lbl} ({n_time}) — بعد {d_min // 60}س و {d_min % 60}د"
+                else:
+                    next_summary = "لا مواعيد مفعّلة"
+
+                HEARTBEAT_FILE.write_text(json.dumps({
+                    "pid": os.getpid(),
+                    "timestamp": time.time(),
+                    "alive_at": now.strftime("%H:%M:%S"),
+                    "next_summary": next_summary,
+                }, ensure_ascii=False), encoding="utf-8")
+
                 for slot in cfg.get("slots", []):
                     if not slot.get("enabled", True):
                         continue
@@ -123,38 +181,39 @@ def run_daemon_loop():
                     if sid in day_map:
                         continue
 
-                    try:
-                        hh, mm = [int(x) for x in slot.get("time", "08:00").split(":")[:2]]
-                        slot_mins = hh * 60 + mm
-                    except Exception:
+                    slot_mins = _parse_hhmm(slot.get("time", "08:00"))
+                    if slot_mins is None:
                         continue
 
-                    # حان وقت النشرة (أو فاتت خلال آخر ٣ ساعات لأن اللابتوب كان نائماً وفُتح للتو)
                     if slot_mins <= now_mins <= slot_mins + 180:
                         day_map[sid] = f"triggered_{now.strftime('%H:%M:%S')}"
                         save_daily_state(state)
+                        _dlog(f"Triggering slot '{sid}' scheduled for {slot.get('time')}")
 
-                        import importlib
-                        import publishers, content_maker, auto_pipeline
-                        importlib.reload(publishers)
-                        importlib.reload(content_maker)
-                        importlib.reload(auto_pipeline)
-                        try:
-                            auto_pipeline.run_slot(sid)
-                            day_map[sid] = f"done_{dt.datetime.now().strftime('%H:%M:%S')}"
-                        except Exception as e:
-                            day_map[sid] = f"err_{str(e)[:80]}"
+                        # نفتح نافذة كونسول مرئية توضّح للمستخدم فوراً أن التوليد والنشر بدأ الآن وتُغلق تلقائياً عند الانتهاء!
+                        py_console = _find_console_python()
+                        script = str(ROOT / "auto_pipeline.py")
+                        CREATE_NEW_CONSOLE = getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010)
+                        proc = subprocess.Popen(
+                            [py_console, script, "--slot", sid],
+                            cwd=str(ROOT),
+                            creationflags=CREATE_NEW_CONSOLE,
+                        )
+                        proc.wait()
+                        day_map[sid] = f"done_{dt.datetime.now().strftime('%H:%M:%S')}_rc{proc.returncode}"
                         save_daily_state(state)
-            except Exception:
-                pass
+                        _dlog(f"Slot '{sid}' finished with returncode={proc.returncode}")
+            except Exception as e:
+                _dlog(f"Loop error: {e}")
 
-            time.sleep(15)
+            time.sleep(10)
     finally:
         try:
             if PID_FILE.exists() and PID_FILE.read_text(encoding="utf-8").strip() == str(os.getpid()):
                 PID_FILE.unlink(missing_ok=True)
         except Exception:
             pass
+        _dlog("Daemon exited")
 
 
 if __name__ == "__main__":

@@ -158,8 +158,13 @@ class AutoPostPanel(tk.Tk):
         c2 = ttk.Frame(parent, style="Card.TFrame", padding=9)
         c2.pack(fill="x", pady=3)
         c2.columnconfigure(0, weight=1)
-        ttk.Label(c2, text="⏰ جدول النشر اليومي ونوع المحتوى لكل وقت", style="GoldCard.TLabel").grid(
-            row=0, column=0, columnspan=4, sticky="e", pady=(0, 5))
+
+        head_c2 = ttk.Frame(c2, style="Card.TFrame")
+        head_c2.grid(row=0, column=0, columnspan=4, sticky="we", pady=(0, 5))
+        ttk.Label(head_c2, text="⏰ جدول النشر اليومي (بنظام ٢٤ ساعة — مثال: ٤ العصر = 16:00)",
+                  style="GoldCard.TLabel").pack(side="right")
+        self.live_clock_lbl = ttk.Label(head_c2, text="", style="Card.TLabel", font=("Segoe UI", 9, "bold"))
+        self.live_clock_lbl.pack(side="left")
 
         self.slot_widgets = []
         for idx, slot in enumerate(self.cfg.get("slots", []), start=1):
@@ -177,16 +182,18 @@ class AutoPostPanel(tk.Tk):
             h_sp.pack(side="left")
             ttk.Label(t_frame, text=":", style="Card.TLabel").pack(side="left", padx=2)
             m_sp.pack(side="left")
+            ampm_lbl = ttk.Label(t_frame, text="", style="Card.TLabel", font=("Segoe UI", 8))
+            ampm_lbl.pack(side="left", padx=(5, 0))
 
-            ct_cb = ttk.Combobox(c2, state="readonly", width=44, values=self.ctype_labels, justify="right")
+            ct_cb = ttk.Combobox(c2, state="readonly", width=42, values=self.ctype_labels, justify="right")
             ct_key = slot.get("content_type", "quran_random")
             ct_cb.current(self.ctype_keys.index(ct_key) if ct_key in self.ctype_keys else 0)
             ct_cb.grid(row=idx, column=0, columnspan=2, sticky="we", padx=5, pady=3)
 
-            self.slot_widgets.append((slot["id"], slot.get("label", slot["id"]), en_var, h_sp, m_sp, ct_cb))
+            self.slot_widgets.append((slot["id"], slot.get("label", slot["id"]), en_var, h_sp, m_sp, ct_cb, ampm_lbl))
 
         self.sched_status_lbl = ttk.Label(c2, text="", style="Card.TLabel", font=("Segoe UI", 9))
-        self.sched_status_lbl.grid(row=5, column=0, columnspan=4, sticky="e", pady=(3, 0))
+        self.sched_status_lbl.grid(row=5, column=0, columnspan=4, sticky="e", pady=(4, 0))
 
         # ===== 3. المنصات الافتراضية بالجدولة والمتصفح واللغة =====
         c3 = ttk.Frame(parent, style="Card.TFrame", padding=9)
@@ -265,9 +272,12 @@ class AutoPostPanel(tk.Tk):
                                     command=lambda: self.do_retry(None))
         b_retry_failed.pack(side="left", expand=True, fill="x", padx=2)
 
-        # روابط سريعة للمجلدات
+        # روابط سريعة للمجلدات + الفحص الذكي للجهاز
         row_dirs = ttk.Frame(parent)
         row_dirs.pack(fill="x", pady=(4, 0))
+        b_diag = ttk.Button(row_dirs, text="🩺 فحص ذكي للجهاز والأخطاء", style="Gold.TButton",
+                            command=self.do_smart_check)
+        b_diag.pack(side="right", padx=2)
         ttk.Button(row_dirs, text="📂 مجلد ready_videos",
                    command=lambda: (READY_DIR.mkdir(exist_ok=True), os.startfile(READY_DIR))).pack(side="right", padx=2)
         ttk.Button(row_dirs, text="🎞️ الفيديوهات المنتجة",
@@ -279,16 +289,67 @@ class AutoPostPanel(tk.Tk):
 
         self.bar = ttk.Progressbar(parent, mode="indeterminate")
         self.bar.pack(fill="x", pady=(6, 3))
-        self.status_lbl = ttk.Label(parent, text="جاهز ✓ — يمكنك تكبير/تصغير النافذة أو التمرير بعجلة الماوس.",
+        self.status_lbl = ttk.Label(parent, text="جاهز ✓ — اضغط (🩺 فحص ذكي للجهاز) للتأكد من سلامة كل شيء.",
                                     font=("Segoe UI", 9))
         self.status_lbl.pack()
 
         self.action_buttons = [
             b_save, b_login, b_stop_sched, b_run_now, b_dry, b_pick_file,
-            b_only_yt, b_only_tt, b_only_ig, b_retry_failed,
+            b_only_yt, b_only_tt, b_only_ig, b_retry_failed, b_diag,
         ]
+        self._tick_live_clock()
 
-    def _collect_config(self) -> dict:
+    @staticmethod
+    def _clean_int(val, default=0) -> int:
+        s = str(val or "").strip().translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
+        try:
+            return int(float(s))
+        except Exception:
+            return default
+
+    def _tick_live_clock(self):
+        import datetime as dt
+        import json
+        now = dt.datetime.now()
+        h12 = now.hour % 12 or 12
+        ap = "ص" if now.hour < 12 else "م"
+        self.live_clock_lbl.configure(text=f"🕒 الساعة الآن: {now.strftime('%H:%M:%S')} ({h12}:{now.strftime('%M')} {ap})")
+
+        for _, _, _, h_sp, m_sp, _, ampm_lbl in self.slot_widgets:
+            hh = max(0, min(23, self._clean_int(h_sp.get(), 8)))
+            mm = max(0, min(59, self._clean_int(m_sp.get(), 0)))
+            sh12 = hh % 12 or 12
+            sap = "صباحاً" if hh < 12 else "مساءً"
+            ampm_lbl.configure(text=f"({sh12}:{mm:02d} {sap})")
+
+        # قراءة نبضة المؤقّت الخلفي الحية
+        hb_file = LOGS_DIR / "heartbeat.json"
+        if hb_file.exists():
+            try:
+                from scheduler_daemon import daemon_status
+                running, _ = daemon_status()
+                if running:
+                    hb = json.loads(hb_file.read_text(encoding="utf-8"))
+                    self.sched_status_lbl.configure(
+                        text=f"🟢 المؤقّت الذكي نشط بالخلفية (نبضة: {hb.get('alive_at', '')})  |  ⏳ القادم: {hb.get('next_summary', '')}"
+                    )
+            except Exception:
+                pass
+
+        self.after(2000, self._tick_live_clock)
+
+    def do_smart_check(self):
+        def job(log):
+            log("🩺 جاري فحص الجهاز والمتصفح والمؤقّت والاتصال...")
+            import importlib, diagnostics
+            importlib.reload(diagnostics)
+            _, rep = diagnostics.run_smart_diagnostics(self)
+            return rep
+
+        self._run_bg(job, after=self._refresh_task_badge, popup_done=True)
+
+    def _collect_config(self, check_ampm_mistake: bool = False) -> dict:
+        import datetime as dt
         cfg = load_config()
         cfg["reciter"] = self.reciter_keys[self.reciter_cb.current()]
         cfg["audio_mode"] = "ayah" if self.mode_cb.current() == 1 else "continuous"
@@ -301,10 +362,25 @@ class AutoPostPanel(tk.Tk):
             "tiktok": bool(self.tt_var.get()),
             "instagram": bool(self.ig_var.get()),
         }
+        now = dt.datetime.now()
+        now_mins = now.hour * 60 + now.minute
         new_slots = []
-        for sid, slabel, en_var, h_sp, m_sp, ct_cb in self.slot_widgets:
-            hh = max(0, min(23, int(h_sp.get() or 0)))
-            mm = max(0, min(59, int(m_sp.get() or 0)))
+        for sid, slabel, en_var, h_sp, m_sp, ct_cb, _ in self.slot_widgets:
+            hh = max(0, min(23, self._clean_int(h_sp.get(), 0)))
+            mm = max(0, min(59, self._clean_int(m_sp.get(), 0)))
+
+            # كشف ذكي لفخ ١٢/٢٤ ساعة: إذا الوقت الحالي عصراً/مساءً والمستخدم كتب 04:35 بدل 16:35 لتجربتها قريباً!
+            if check_ampm_mistake and en_var.get() and now.hour >= 12 and 1 <= hh <= 11:
+                pm_mins = (hh + 12) * 60 + mm
+                if now_mins <= pm_mins <= now_mins + 120:
+                    if messagebox.askyesno(
+                        "تنبيه ذكي لنظام ٢٤ ساعة 💡",
+                        f"في «{slabel}» كتبت الساعة {hh:02d}:{mm:02d} (وهذه تعني {hh}:{mm:02d} الفجر/الصباح غداً!).\n\n"
+                        f"ساعة جهازك الآن {now.strftime('%H:%M')} مساءً — هل تقصد {hh + 12:02d}:{mm:02d} ({hh}:{mm:02d} مساءً اليوم)؟",
+                    ):
+                        hh += 12
+                        h_sp.set(f"{hh:02d}")
+
             new_slots.append({
                 "id": sid,
                 "label": slabel,
@@ -342,7 +418,7 @@ class AutoPostPanel(tk.Tk):
 
     def save_and_schedule(self):
         try:
-            self.cfg = self._collect_config()
+            self.cfg = self._collect_config(check_ampm_mistake=True)
             save_config(self.cfg)
             self._reload_modules()
             from auto_pipeline import install_windows_tasks as _install
