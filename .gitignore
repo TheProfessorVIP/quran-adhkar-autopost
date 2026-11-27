@@ -5,6 +5,7 @@ browser_profile/
 config.json
 history.json
 data/autopost_log.json
+data/daily_runs.json
 data/youtube_uploads.json
 logs/
 

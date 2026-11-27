@@ -344,19 +344,23 @@ class AutoPostPanel(tk.Tk):
         try:
             self.cfg = self._collect_config()
             save_config(self.cfg)
+            self._reload_modules()
+            from auto_pipeline import install_windows_tasks as _install
         except Exception as e:
             return messagebox.showerror("خطأ بالإعدادات", str(e))
 
         def job(log):
-            installed = install_windows_tasks(log=log)
-            return "تم حفظ الإعدادات وتحديث الجدولة ✓ (" + ("، ".join(installed) if installed else "لا مواعيد مفعّلة") + ")"
+            installed = _install(log=log)
+            return "تم حفظ الإعدادات وتشغيل المؤقّت التلقائي بالخلفية ✓\n(" + ("، ".join(installed) if installed else "لا مواعيد مفعّلة") + ")"
 
         self._run_bg(job, after=self._refresh_task_badge, popup_done=True)
 
     def do_remove_tasks(self):
-        if not messagebox.askyesno("إيقاف الجدولة", "متأكد بدك توقف المواعيد التلقائية في ويندوز مؤقتاً؟"):
+        if not messagebox.askyesno("إيقاف الجدولة", "متأكد بدك توقف المؤقّت التلقائي والمواعيد مؤقتاً؟"):
             return
-        self._run_bg(lambda log: (remove_windows_tasks(log=log), "تم إيقاف المواعيد التلقائية في ويندوز.")[1],
+        self._reload_modules()
+        from auto_pipeline import remove_windows_tasks as _remove
+        self._run_bg(lambda log: (_remove(log=log), "تم إيقاف المؤقّت التلقائي والمواعيد بنجاح.")[1],
                      after=self._refresh_task_badge)
 
     def do_login(self):
@@ -372,9 +376,10 @@ class AutoPostPanel(tk.Tk):
 
     def _reload_modules(self):
         import importlib
-        import publishers, content_maker, auto_pipeline
+        import publishers, content_maker, scheduler_daemon, auto_pipeline
         importlib.reload(publishers)
         importlib.reload(content_maker)
+        importlib.reload(scheduler_daemon)
         importlib.reload(auto_pipeline)
 
     def do_run_now(self, dry=False):
