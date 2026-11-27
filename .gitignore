@@ -1,0 +1,27 @@
+# جلسة المتصفح والكوكيز والحسابات (خاص جداً — لا يُرفع أبداً)
+browser_profile/
+
+# الإعدادات الشخصية وسجل الفيديوهات واللوقات
+config.json
+history.json
+data/autopost_log.json
+data/youtube_uploads.json
+logs/
+
+# الفيديوهات المنتجة والكاش الصوتي والصور المؤقتة
+output/
+ready_videos/*.mp4
+ready_videos/*.txt
+cache/*.mp3
+cache/*.flac
+cache/*.png
+cache/*_heard.json
+cache/mq*.json
+cache/qc*
+
+# أسرار ومفاتيح بايثون
+.env
+*secret*.json
+*token*.json
+__pycache__/
+*.pyc
