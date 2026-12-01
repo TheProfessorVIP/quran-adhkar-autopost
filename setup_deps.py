@@ -1,4 +1,4 @@
-"""مثبت تلقائي لجميع متطلبات بايثون (يعمل بدون مشاكل ترميز cmd في ويندوز)."""
+"""مثبت تلقائي ذكي لجميع متطلبات بايثون (يتعامل تلقائياً مع تعدد إصدارات بايثون وصلاحيات Program Files)."""
 import subprocess
 import sys
 from pathlib import Path
@@ -9,22 +9,26 @@ except Exception:
     pass
 
 ROOT = Path(__file__).parent
-REQ = ROOT / "requirements.txt"
+sys.path.insert(0, str(ROOT))
 
-print("=" * 56)
-print("  تثبيت متطلبات برنامج النشر التلقائي للقرآن والأذكار")
-print("=" * 56)
-print(f"Python: {sys.version.split()[0]} ({sys.executable})\n")
+from py_resolver import CORE_PACKAGES, OPTIONAL_PACKAGES, discover_python_executables, install_packages_for
 
-print("[1/2] جاري تحديث أداة التثبيت pip...")
-subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", "pip"], check=False)
+print("=" * 60)
+print("  التجهيز الذكي لمتطلبات برنامج النشر التلقائي (لكل إصدارات بايثون)")
+print("=" * 60)
 
-print("\n[2/2] جاري تثبيت المكتبات المطلوبة...")
-r = subprocess.run([sys.executable, "-m", "pip", "install", "-r", str(REQ)])
+pys = discover_python_executables()
+print(f"تم اكتشاف {len(pys)} إصدار بايثون على هذا الجهاز:")
+for p in pys:
+    print(f"  • {p}")
+print()
 
-if r.returncode != 0:
+target = pys[0] if pys else Path(sys.executable)
+print(f"▶ جاري تثبيت وتأكيد المكتبات على الإصدار الأساسي: {target}\n")
+
+ok = install_packages_for(target, log=print)
+if not ok:
     print("\n[!] حدث خطأ أثناء التثبيت — تأكد من الاتصال بالإنترنت ثم أعد المحاولة.")
     sys.exit(1)
 
-print("\n✓ تم تثبيت جميع المتطلبات بنجاح ١٠٠٪!")
-print("الخطوة التالية: شغّل (2- تسجيل الدخول أول مرة.bat) ثم (3- لوحة التحكم والجدولة.bat).")
+print("\n✓ تم تجهيز بايثون والمكتبات بنجاح ١٠٠٪! البرنامج جاهز للعمل على هذا الجهاز.")

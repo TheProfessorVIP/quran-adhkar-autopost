@@ -28,10 +28,41 @@ from scheduler_daemon import (
 from settings import LOGS_DIR, load_config, load_publish_log, save_publish_log
 
 TASK_PREFIX = "QuranAutoPost_"
+BOOT_TASK_NAME = "QuranAutoPost_AutoBoot"
+REG_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+REG_VALUE_NAME = "QuranAutoPostScheduler"
 LOCK_FILE = LOGS_DIR / "pipeline.lock"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 STARTUP_DIR = Path(os.path.expandvars(r"%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup"))
 STARTUP_VBS = STARTUP_DIR / "QuranAutoPost_Scheduler.vbs"
+STARTUP_CMD = STARTUP_DIR / "QuranAutoPost_Scheduler.cmd"
+
+
+def _set_registry_autostart(enable: bool, pyw_exe: Path):
+    """يسجّل أو يحذف التشغيل التلقائي المباشر في سجل ويندوز (HKCU\\...\\Run) ليعمل ١٠٠٪ بعد كل إعادة تشغيل بدون صلاحيات مسؤول!"""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG_RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            if enable:
+                cmd = f'"{pyw_exe}" "{ROOT / "scheduler_daemon.pyw"}"'
+                winreg.SetValueEx(key, REG_VALUE_NAME, 0, winreg.REG_SZ, cmd)
+            else:
+                try:
+                    winreg.DeleteValue(key, REG_VALUE_NAME)
+                except FileNotFoundError:
+                    pass
+    except Exception:
+        pass
+
+
+def is_autostart_registered() -> bool:
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG_RUN_KEY, 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, REG_VALUE_NAME)
+            return bool(val)
+    except Exception:
+        return STARTUP_VBS.exists() or STARTUP_CMD.exists()
 
 
 def make_logger():
@@ -180,11 +211,10 @@ def _start_daemon_process():
     running, _ = daemon_status()
     if running:
         return
-    py_exe = Path(sys.executable)
-    pyw_exe = py_exe.with_name("pythonw.exe")
-    runner = str(pyw_exe if pyw_exe.exists() else py_exe)
+    from py_resolver import resolve_python
+    _, pyw_exe = resolve_python(auto_install=True)
     daemon_script = str(ROOT / "scheduler_daemon.pyw")
-    subprocess.Popen([runner, daemon_script], cwd=str(ROOT), creationflags=NO_WINDOW)
+    subprocess.Popen([str(pyw_exe), daemon_script], cwd=str(ROOT), creationflags=NO_WINDOW)
     time.sleep(0.6)
 
 
@@ -208,23 +238,46 @@ def install_windows_tasks(log=print) -> list[str]:
         remove_windows_tasks(log=log)
         return []
 
-    # 1) إنشاء ملف بدء التشغيل الصامت في مجلد Startup وتشغيل المؤقّت الخلفي فوراً
+    # 1) إنشاء ملف بدء التشغيل الصامت في مجلد Startup وتشغيل المؤقّت الخلفي فوراً عبر المسار المحلول الفعلي!
+    from py_resolver import resolve_python
+    resolved_py, resolved_pyw = resolve_python(auto_install=True)
+    auto_boot = bool(cfg.get("auto_start_boot", True))
+
     daemon_bat = ROOT / "logs" / "start_daemon.bat"
     daemon_bat.parent.mkdir(parents=True, exist_ok=True)
     daemon_bat.write_text(
-        '@echo off\r\ncd /d "%~dp0.."\r\n'
-        'where pyw >nul 2>nul && (start "" pyw scheduler_daemon.pyw & exit /b)\r\n'
+        f'@echo off\r\ncd /d "{ROOT}"\r\n'
+        f'if exist "{resolved_pyw}" (start "" "{resolved_pyw}" scheduler_daemon.pyw & exit /b)\r\n'
+        'for /d %%D in ("%LOCALAPPDATA%\\Programs\\Python\\Python3*" "C:\\Program Files\\Python3*") do (\r\n'
+        '    if exist "%%~D\\pythonw.exe" (start "" "%%~D\\pythonw.exe" scheduler_daemon.pyw & exit /b)\r\n'
+        ')\r\n'
         'start "" pythonw scheduler_daemon.pyw\r\n',
-        encoding="ascii",
-    )
-    STARTUP_DIR.mkdir(parents=True, exist_ok=True)
-    STARTUP_VBS.write_text(
-        f'Set WshShell = CreateObject("WScript.Shell")\r\n'
-        f'WshShell.Run """{daemon_bat}""", 0, False\r\n',
         encoding="utf-8",
     )
+
+    if auto_boot:
+        # تسجيل مباشر في سجل بدء تشغيل ويندوز (HKCU\...\Run) — أضمن طريقة في ويندوز 10 و 11 بعد كل Restart!
+        _set_registry_autostart(True, resolved_pyw)
+        STARTUP_DIR.mkdir(parents=True, exist_ok=True)
+        STARTUP_VBS.write_text(
+            f'Set WshShell = CreateObject("WScript.Shell")\r\n'
+            f'WshShell.Run """{daemon_bat}""", 0, False\r\n',
+            encoding="utf-8",
+        )
+        subprocess.run(
+            ["schtasks", "/Create", "/SC", "ONLOGON", "/TN", BOOT_TASK_NAME,
+             "/TR", f'"{resolved_pyw}" "{ROOT / "scheduler_daemon.pyw"}"', "/F"],
+            capture_output=True, text=True, creationflags=NO_WINDOW,
+        )
+        log("✓ تم تفعيل التشغيل التلقائي بعد إعادة تشغيل اللابتوب (Registry Run + Startup).")
+    else:
+        _set_registry_autostart(False, resolved_pyw)
+        STARTUP_VBS.unlink(missing_ok=True)
+        subprocess.run(["schtasks", "/Delete", "/TN", BOOT_TASK_NAME, "/F"],
+                       capture_output=True, text=True, creationflags=NO_WINDOW)
+
     _start_daemon_process()
-    log("✓ تم تشغيل المؤقّت الخلفي الذكي وربطه ببدء تشغيل الويندوز.")
+    log(f"✓ تم تشغيل المؤقّت الخلفي الذكي عبر ({resolved_pyw.parent.name}).")
 
     # 2) تسجيل مهام احتياطية بمجدول ويندوز (عبر ملف .bat لتفادي حظر WindowsApps Python 0x80070005)
     installed = []
@@ -239,7 +292,7 @@ def install_windows_tasks(log=print) -> list[str]:
         slot_bat = ROOT / "logs" / f"task_{slot['id']}.bat"
         slot_bat.write_text(
             f'@echo off\r\ncd /d "{ROOT}"\r\n'
-            f'where pyw >nul 2>nul && (pyw auto_pipeline.py --slot {slot["id"]} --from-task & exit /b)\r\n'
+            f'if exist "{resolved_pyw}" ("{resolved_pyw}" auto_pipeline.py --slot {slot["id"]} --from-task & exit /b)\r\n'
             f'pythonw auto_pipeline.py --slot {slot["id"]} --from-task\r\n',
             encoding="utf-8",
         )
@@ -257,13 +310,17 @@ def install_windows_tasks(log=print) -> list[str]:
 
 def remove_windows_tasks(log=print):
     _stop_daemon_process()
+    _set_registry_autostart(False, Path(sys.executable))
     STARTUP_VBS.unlink(missing_ok=True)
+    STARTUP_CMD.unlink(missing_ok=True)
+    subprocess.run(["schtasks", "/Delete", "/TN", BOOT_TASK_NAME, "/F"],
+                   capture_output=True, text=True, creationflags=NO_WINDOW)
     cfg = load_config()
     for slot in cfg.get("slots", []):
         task_name = f"{TASK_PREFIX}{slot['id']}"
         subprocess.run(["schtasks", "/Delete", "/TN", task_name, "/F"],
                        capture_output=True, text=True, creationflags=NO_WINDOW)
-    log("⏹ تم إيقاف المؤقّت الخلفي وحذف المواعيد المجدولة بنجاح.")
+    log("⏹ تم إيقاف المؤقّت الخلفي وإلغاء التشغيل التلقائي وحذف المواعيد بنجاح.")
 
 
 def query_tasks_status() -> dict[str, str]:

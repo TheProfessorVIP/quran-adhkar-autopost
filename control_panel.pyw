@@ -222,6 +222,13 @@ class AutoPostPanel(tk.Tk):
         self.browser_cb.set(self.cfg.get("browser", "chrome"))
         self.browser_cb.grid(row=1, column=0, padx=4)
 
+        self.autoboot_var = tk.BooleanVar(value=self.cfg.get("auto_start_boot", True))
+        ttk.Checkbutton(
+            c3,
+            text="🔄 تشغيل تلقائي بعد كل إعادة تشغيل للابتوب (يعمل فور فتح الويندوز وينتظر اتصال الـ Wi-Fi)",
+            variable=self.autoboot_var,
+        ).grid(row=2, column=0, columnspan=6, sticky="e", padx=6, pady=(6, 0))
+
         # ===== 4. الأزرار الرئيسية (الحفظ وتسجيل الدخول) =====
         b_save = ttk.Button(parent, text="💾 حفظ الإعدادات وتفعيل الجدولة اليومية تلقائياً في ويندوز",
                             style="Gold.TButton", command=self.save_and_schedule)
@@ -357,6 +364,7 @@ class AutoPostPanel(tk.Tk):
         cfg["channel"] = self.channel_ent.get().strip() or self.default_channel
         cfg["browser"] = self.browser_cb.get().strip() or "chrome"
         cfg["ui_lang"] = self.lang_keys[self.lang_cb.current()]
+        cfg["auto_start_boot"] = bool(self.autoboot_var.get())
         cfg["platforms"] = {
             "youtube": bool(self.yt_var.get()),
             "tiktok": bool(self.tt_var.get()),

@@ -26,6 +26,7 @@ DEFAULT_CONFIG = {
     "channel": "القرآن الكريم",
     "browser": "chrome",           # chrome أو msedge
     "ui_lang": "auto",             # auto = كشف تلقائي لأي لغة | ar = عربي | en = إنجليزي
+    "auto_start_boot": True,       # التشغيل التلقائي فور إعادة تشغيل اللابتوب
     "headless": False,             # False أضمن بكثير لتفادي حظر تيكتوك وإنستا ويوتيوب
     "youtube_privacy": "public",   # public | unlisted | private
     "platforms": {

@@ -37,8 +37,15 @@ def run_smart_diagnostics(root_window=None) -> tuple[bool, str]:
             pass
     report.append(f"💻 الجهاز: {win_ver}{scr_info} | لغة النظام: {os.environ.get('LANG', 'Windows Default')}")
 
-    # 2. بايثون والمكتبات الأساسية
+    # 2. بايثون والمكتبات الأساسية (ومكتشف تعدد إصدارات بايثون)
     py_ver = sys.version.split()[0]
+    try:
+        from py_resolver import discover_python_executables
+        all_pys = discover_python_executables()
+        pys_info = f" (مكتشف عالجهاز {len(all_pys)} إصدار بايثون — يعمل الآن عبر: {sys.executable})"
+    except Exception:
+        pys_info = f" ({sys.executable})"
+
     missing_pkgs = []
     for pkg, mod in (("requests", "requests"), ("imageio-ffmpeg", "imageio_ffmpeg"), ("playwright", "playwright")):
         try:
@@ -50,7 +57,7 @@ def run_smart_diagnostics(root_window=None) -> tuple[bool, str]:
         problems.append(f"❌ مكتبات ناقصة: {', '.join(missing_pkgs)} ← شغّل ملف (تثبيت المتطلبات.bat).")
         report.append(f"❌ بايثون {py_ver}: ناقص ({', '.join(missing_pkgs)})")
     else:
-        report.append(f"✅ بايثون ({py_ver}) وجميع المكتبات الأساسية ومحرك المونتاج FFmpeg جاهزة.")
+        report.append(f"✅ بايثون ({py_ver}) والمكتبات ومحرك المونتاج جاهزة{pys_info}.")
 
     # 3. المتصفح (Chrome / Edge)
     try:
@@ -96,6 +103,16 @@ def run_smart_diagnostics(root_window=None) -> tuple[bool, str]:
     else:
         problems.append("⚠️ المؤقّت التلقائي الخلفي غير شغّال حالياً ← اضغط زر (💾 حفظ الإعدادات وتفعيل الجدولة) لتشغيله فوراً.")
         report.append("⚠️ المؤقّت الذكي الخلفي: متوقف حالياً.")
+
+    # 5b. فحص التشغيل التلقائي بعد إعادة تشغيل اللابتوب (Auto-Boot)
+    try:
+        from auto_pipeline import is_autostart_registered
+        if is_autostart_registered():
+            report.append("✅ التشغيل التلقائي بعد إعادة تشغيل اللابتوب: مفعّل في سجل ويندوز (يعمل تلقائياً وينتظر الـ Wi-Fi).")
+        else:
+            report.append("ℹ️ التشغيل التلقائي بعد إعادة تشغيل اللابتوب: غير مفعّل بعد (يُفعّل عند ضغط حفظ الإعدادات).")
+    except Exception:
+        pass
 
     # 6. فحص الاتصال بالإنترنت ومصدر القرآن
     try:
